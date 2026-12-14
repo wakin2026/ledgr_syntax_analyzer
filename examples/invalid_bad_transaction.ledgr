@@ -1,0 +1,3 @@
+transaction T002 Oct2026 [
+    debit Cash 1 + 2;
+]
