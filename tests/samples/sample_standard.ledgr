@@ -1,0 +1,19 @@
+/* LEDGR standard form: no p. prefix, currency and VAT rate are explicit */
+currency USD;
+money Amount = 1500.00;
+money Discount = 0.00;
+
+when Amount >= 5000.00 [
+  Discount = Amount * 0.10;
+] otherwise when Amount >= 1000.00 and not Amount > 100000.00 [
+  Discount = Amount * 0.05;
+] otherwise [
+  Discount = 0.00;
+]
+show Discount;
+
+repeat Month 1 3 [
+  show Month;
+]
+
+vat OutputVAT 12% 1000.00;

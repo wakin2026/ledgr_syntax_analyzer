@@ -1,0 +1,15 @@
+// LEDGR localized form: every keyword carries the p. prefix
+p.account Cash : asset;
+p.account Sales : income;
+p.account OutputVAT : liability;
+p.period for Oct2026 2026-10-01 2026-10-31;
+
+p.transaction T001 Oct2026 [
+  p.maker "ana";
+  p.evidence for "OR-0142";
+  p.debit to Cash 1120.00;
+  p.credit from Sales 1000.00;
+  p.vat OutputVAT 1000.00;
+]
+p.approve T001 p.checker "ben";
+p.lock Oct2026;

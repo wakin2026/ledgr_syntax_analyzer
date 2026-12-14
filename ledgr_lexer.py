@@ -1,6 +1,29 @@
-"""Tokenizer used by the LEDGR syntax analyzer."""
+#!/usr/bin/env python3
+"""
+LEDGR Lexical Analyzer
+PUP CCIS, COSC-303 Principles of Programming Languages, Group 4
 
-from dataclasses import dataclass
+Reads LEDGR source text and produces tokens.  Every rule below matches the
+"Syntactic Elements of the Language" section of the proposal:
+
+  1. Character set          (illegal characters are reported)
+  2. Identifiers + literals (CAP (ALPHA | DIGITS | _)*, numbers, dates, text)
+  3. Operation symbols      (+ - * / ^  < <= > >= == !=  =  and or not)
+  4. Keywords / reserved words, with the optional "p." localized prefix
+  5. Noise words            (to, from, for)
+  6. Comments               (// ... and /* ... */)
+  7. Blanks                 (space, tab, newline separate tokens)
+  8. Delimiters             ( ; : [ ] ( ) )
+
+Usage:
+    python ledgr_lexer.py program.ledgr          # print the token table
+    python ledgr_lexer.py program.ledgr --json   # print tokens as JSON
+    python ledgr_lexer.py -                      # read from standard input
+Exit status is 0 when there are no lexical errors, 1 otherwise.
+"""
+import json
+import sys
+from dataclasses import dataclass, asdict
 
 # ---------------------------------------------------------------------------
 # Word lists (single source of truth, shared with the proposal document)
@@ -271,3 +294,40 @@ def tokenize(source: str):
     return tokens, lx.errors
 
 
+def format_table(tokens):
+    rows = [("LINE", "COL", "TOKEN TYPE", "LEXEME")]
+    for t in tokens:
+        rows.append((str(t.line), str(t.col), t.type + (" (p.)" if t.localized else ""), t.lexeme))
+    w = [max(len(r[k]) for r in rows) for k in range(4)]
+    out = []
+    for idx, r in enumerate(rows):
+        out.append("  ".join(r[k].ljust(w[k]) for k in range(4)).rstrip())
+        if idx == 0:
+            out.append("  ".join("-" * w[k] for k in range(4)))
+    return "\n".join(out)
+
+
+def main(argv):
+    args = [a for a in argv[1:] if not a.startswith("--")]
+    as_json = "--json" in argv
+    if not args:
+        print(__doc__)
+        return 2
+    src = sys.stdin.read() if args[0] == "-" else open(args[0], encoding="utf-8").read()
+    tokens, errors = tokenize(src)
+    if as_json:
+        print(json.dumps({"tokens": [asdict(t) for t in tokens], "errors": errors}, indent=2))
+    else:
+        print(format_table(tokens))
+        print()
+        if errors:
+            print("%d lexical error(s):" % len(errors))
+            for e in errors:
+                print("  line %d, col %d: %s" % (e["line"], e["col"], e["message"]))
+        else:
+            print("No lexical errors. %d token(s)." % len(tokens))
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
