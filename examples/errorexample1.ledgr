@@ -1,0 +1,26 @@
+currency PHP;
+period Oct2026 2026-10-01 to 2026-10-31;
+
+account Cash : asset;
+account Sales : income;
+account OutputVAT : liability;
+
+transaction T001 Oct2026 [
+  maker "ana";
+  evidence "OR-0142";
+  debit Cash 1120.00;
+  credit Sales 1000.00;
+  vat OutputVAT 12%;
+]
+
+money Fee = 25.50;
+money Draft_Total = (1000 + 120.50) * 2 ^ 2 / 4 - 10;
+
+when Draft_Total >= 1000 and not Draft_Total == 0 [
+  checker "ben";
+  approve T001;
+]
+otherwise [ reverse T001; ]
+
+show Cash for Oct2026;
+lock Oct2026;

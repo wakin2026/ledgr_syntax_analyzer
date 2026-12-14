@@ -1,0 +1,13 @@
+account Cash : asset;
+account Bank : asset;
+p.vat OutputVAT 12%;          
+cash = 10;                    
+_Total = 5;                   
+Fee = 12abc;                  
+Rate = 12.;                   
+Flag != 3 ! 4;                
+Pct = % 5;                    
+Memo = "unterminated;         
+Cost = 5 @ 3 # 2;             
+p.money Bad;                  
+/* this comment never ends

@@ -1,0 +1,11 @@
+p.currency;
+p.period Oct2026 2026-10-01 to 2026-10-31;
+p.account Cash : asset;      
+p.account Sales : income;
+p.transaction T001 Oct2026 [
+  p.maker "ana";
+  p.debit Cash 500.00;
+  p.credit Sales 500.00;
+]
+p.show Cash for Oct2026;
+p.lock Oct2026;
