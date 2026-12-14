@@ -1,3 +1,33 @@
+"""
+LEDGR Expression Parser
+
+Plugs into the statement parser through ExpressionMixin.expression().  It reads an
+expression from the token list, builds an expression tree, and reports syntax errors with
+the line and column of the problem.
+
+PRODUCTION RULES  (loosest operator first, so precedence and associativity come from the
+grammar itself and the grammar is not ambiguous)
+
+   <Expr>       ::= <OrExpr>
+   <OrExpr>     ::= <OrExpr> or <AndExpr>       | <AndExpr>
+   <AndExpr>    ::= <AndExpr> and <NotExpr>     | <NotExpr>
+   <NotExpr>    ::= not <NotExpr>               | <EqExpr>
+   <EqExpr>     ::= <EqExpr> <EqOp> <RelExpr>   | <RelExpr>
+   <RelExpr>    ::= <RelExpr> <RelOp> <AddExpr> | <AddExpr>
+   <AddExpr>    ::= <AddExpr> <AddOp> <MulExpr> | <MulExpr>
+   <MulExpr>    ::= <MulExpr> <MulOp> <UnaryExpr> | <UnaryExpr>
+   <UnaryExpr>  ::= - <UnaryExpr>               | <PowExpr>
+   <PowExpr>    ::= <Primary> ^ <UnaryExpr>     | <Primary>
+   <Primary>    ::= IDENTIFIER | COUNT_LITERAL | MONEY_LITERAL | RATE_LITERAL
+                  | DATE_LITERAL | TEXT_LITERAL | ( <Expr> )
+   <EqOp>  ::= == | !=          <RelOp> ::= < | <= | > | >=
+   <AddOp> ::= + | -            <MulOp> ::= * | /
+
+Precedence, highest to lowest:  ^   unary -   * /   + -   < <= > >=   == !=   not   and   or
+Associativity: ^ is right-to-left, unary - and not are right-to-left, everything else is
+left-to-right.  The parser below uses a loop for each left-recursive rule, which builds the
+same tree.
+"""
 
 from ledgr_lexer import (T_KEYWORD, T_RESERVED, T_NOISE, T_IDENT, T_INT, T_DEC, T_RATE, T_DATE,
                          T_TEXT, T_ARITH, T_REL, T_ASSIGN, T_LPAR, T_RPAR, T_SEMI, T_RBR, T_LBR)
@@ -8,7 +38,8 @@ OPERAND_START = {T_IDENT, T_INT, T_DEC, T_RATE, T_DATE, T_TEXT, T_LPAR}
 
 class ExpressionMixin:
     """Mixed into Parser.  Needs: self.toks, self.pos, self.tok, self.next(), self.node(),
-    self.found() and self.fail_at(token, message)."""
+    self.found(), self.fail(message), self.fail_at(token, message) and
+    self.fail_after(token, message)."""
 
     # -- entry point -------------------------------------------------------
     def expression(self):
@@ -114,6 +145,10 @@ class ExpressionMixin:
         """A value was expected here but something else was found."""
         t = self.tok
         prev = self.toks[self.pos - 1] if self.pos else None
+        if prev is not None and (t.type == "EOF" or t.line > prev.line):
+            # Nothing follows on this line: point at the gap, not at the next line.
+            self.fail_after(prev, "missing value after '%s' (nothing follows it on line %d)"
+                            % (prev.lexeme, prev.line))
         after_operator = prev is not None and (
             prev.type in (T_ARITH, T_REL, T_LPAR)
             or (prev.type == T_RESERVED and prev.lexeme in ("and", "or", "not")))

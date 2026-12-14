@@ -1,0 +1,11 @@
+account cash : asset;
+money Total = 12.;
+count Part = 12abc;
+Total = 5 % 2;
+text Name = "ana;
+debit Cash 100.00 @ 5;
+p.account Sales : income;
+account Bank : asset;
+p.show Total;
+x ! y
+/* this comment never ends

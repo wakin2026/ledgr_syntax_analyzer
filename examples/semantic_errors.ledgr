@@ -1,0 +1,34 @@
+// Every statement here has valid syntax, but each one breaks a rule of LEDGR.
+// The analyzer reports the rule's code (E01-E14), the line and the column.
+currency USD;
+account Cash : asset;
+account Sales : income;
+period Oct2026 2026-10-01 2026-10-31;
+period Nov2026 2026-11-01 2026-10-30;
+
+transaction T001 Oct2026 [
+  maker "ana";
+  debit Cash 1000.00;
+  credit Sales 900.00;
+]
+approve T001 checker "ana";
+
+transaction T002 Oct2026 [
+  maker "ben";
+  evidence "OR-0143";
+  debit Bank 50.00;
+  credit Sales 50.00;
+]
+approve T009 checker "carl";
+lock Oct2026;
+
+transaction T003 Oct2026 [
+  maker "ana";
+  evidence "OR-0144";
+  debit Cash 10.00;
+  credit Sales 10.00;
+]
+
+money Fee = "twenty";
+money Fee;
+show Total;

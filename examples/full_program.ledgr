@@ -1,6 +1,8 @@
 currency USD;
 money Base = 1000.00;
 account Cash : asset;
+account Sales : income;
+account OutputVAT : liability;
 period Oct2026 2026-10-01 2026-10-31;
 
 transaction T001 Oct2026 [

@@ -1,3 +1,20 @@
+"""
+LEDGR Statement Parser
+
+Reads the token list produced by ledgr_lexer.py and builds a syntax tree for:
+ - declarations   : variable, account, currency, period
+ - assignment     : Name = expression;
+ - I/O            : show, read
+ - control stmts  : transaction block, approve, reverse, lock
+ - selection      : when / otherwise when / otherwise
+ - iteration      : repeat
+
+Expressions are parsed by ledgr_expression.py (ExpressionMixin.expression()).
+The semantic rules (E01-E13) are checked afterwards by ledgr_semantic.py.
+
+Every error is a dictionary {"line": ..., "col": ..., "message": ...}.  After an error the
+parser skips the broken statement and carries on, so a single run reports every problem.
+"""
 
 from dataclasses import dataclass, field
 
@@ -10,14 +27,18 @@ from ledgr_expression import ExpressionMixin
 EOF = "EOF"
 DATA_TYPES = {"money", "text", "date", "count"}
 ACCOUNT_TYPES = {"asset", "liability", "equity", "income", "expense"}
-# What a statement is called in a "missing ';' after ..." message.            # [#3]
-STATEMENT_LABELS = {                                                          # [#3]
+# What a statement is called in a "missing ';' after ..." message.
+STATEMENT_LABELS = {
     "VarDecl": "declaration", "AccountDecl": "declaration", "CurrencyDecl": "declaration",
     "PeriodDecl": "declaration", "Assign": "assignment", "Show": "show statement",
     "Read": "read statement", "Approve": "approve statement", "Reverse": "reverse statement",
     "Lock": "lock statement", "Maker": "maker line", "Evidence": "evidence line",
     "Debit": "debit line", "Credit": "credit line", "Vat": "vat line",
 }
+# Keywords that may start a statement or a transaction line (used by error recovery).
+STATEMENT_KEYWORDS = {"account", "currency", "period", "transaction", "maker", "debit", "credit",
+                      "vat", "evidence", "approve", "reverse", "lock", "when", "repeat", "show",
+                      "read"}
 
 
 @dataclass
@@ -28,21 +49,32 @@ class Node:
     data: dict = field(default_factory=dict)
 
 
+def at(tok):
+    """Source position of a token, kept in the tree so later checks can point at it."""
+    return (tok.line, tok.col)
+
+
 class ParseError(Exception):
-    def __init__(self, message, tok):
+    def __init__(self, message, line, col, silent=False):
         super().__init__(message)
-        self.info = {"line": tok.line, "col": tok.col, "message": message}
+        self.info = {"line": line, "col": col, "message": message}
+        # A silent error was caused by a token the lexer already rejected (an ERROR
+        # token).  The lexer has reported that problem, so the parser stays quiet.
+        self.silent = silent
 
 
 class Parser(ExpressionMixin):
     def __init__(self, tokens):
-        # Lexical errors are already reported by the lexer, so skip ERROR tokens here.
-        self.toks = [t for t in tokens if t.type != T_ERROR]
+        # ERROR tokens stay in the list.  The parser never accepts one, so a statement
+        # with a lexical error stops right there instead of running on into the next
+        # line (which used to produce a second, false error on that line).
+        self.toks = list(tokens)
         last = self.toks[-1] if self.toks else None
         line, col = (last.line, last.col + len(last.lexeme)) if last else (1, 1)
         self.toks.append(Token(EOF, "", line, col))
         self.pos = 0
         self.errors = []
+        self.failed = []        # (start, end) token ranges of statements that failed to parse
 
     # -- token helpers -----------------------------------------------------
     @property
@@ -69,7 +101,15 @@ class Parser(ExpressionMixin):
         return "end of file" if self.tok.type == EOF else "'%s'" % self.tok.lexeme
 
     def fail(self, message):
-        raise ParseError(message, self.tok)
+        self.fail_at(self.tok, message)
+
+    def fail_at(self, tok, message):
+        """Raise an error located at a specific token (not just the current one)."""
+        raise ParseError(message, tok.line, tok.col, silent=self.tok.type == T_ERROR)
+
+    def fail_after(self, tok, message):
+        """Raise an error located just after a token, where something is missing."""
+        raise ParseError(message, tok.line, tok.col + len(tok.lexeme))
 
     def expect(self, ttype, what):
         if self.tok.type != ttype:
@@ -81,11 +121,18 @@ class Parser(ExpressionMixin):
             self.fail("expected '%s' but found %s" % (name, self.found()))
         return self.next()
 
-    def fail_at(self, tok, message):                                           # [#3]
-        """Raise an error located at a specific token (not just the current one)."""
-        raise ParseError(message, tok)
+    def starts_statement(self):
+        """True when the current token can only be the start of a new statement."""
+        t, w = self.tok, self.word()
+        if t.type == T_KEYWORD:
+            return w in STATEMENT_KEYWORDS
+        if t.type == T_RESERVED:
+            return w in DATA_TYPES
+        if t.type == T_IDENT:
+            return self.toks[self.pos + 1].type == T_ASSIGN
+        return t.type == T_ERROR
 
-    def end_statement(self, kind):                                             # [#3]
+    def end_statement(self, kind):
         """Consume the ';' that ends a statement, or report exactly what is missing.
 
         When the ';' is simply forgotten (the next token starts a new statement, closes a
@@ -107,13 +154,15 @@ class Parser(ExpressionMixin):
             return
         self.fail("unexpected %s after %s (expected ';')" % (self.found(), what))
 
-    def unexpected_start(self):                                                # [#3]
+    def unexpected_start(self):
         """A token that cannot begin a statement: say why."""
         t, w = self.tok, self.word()
         if t.type == T_RBR:
             self.fail("unexpected ']' (there is no matching '[')")
         if t.type == T_LBR:
             self.fail("unexpected '[' (a block must follow a transaction header, 'when' or 'repeat')")
+        if t.type == T_SEMI:
+            self.fail("unexpected ';' (there is no statement before it)")
         if t.type == T_KEYWORD and w == "otherwise":
             self.fail("'otherwise' must come right after the ']' of a 'when' block")
         if t.type == T_KEYWORD and w in ("maker", "evidence", "debit", "credit", "vat"):
@@ -134,33 +183,51 @@ class Parser(ExpressionMixin):
         return Node(kind, tok.line, tok.col, data)
 
     # -- error recovery ----------------------------------------------------
-    def sync(self):
-        """Skip to just after the next ';' (or stop before a ']' or end of file).
+    def skip_block(self):
+        """The '[' has just been consumed: skip to just after its matching ']'."""
+        depth = 1
+        while depth and self.tok.type != EOF:
+            depth += {T_LBR: 1, T_RBR: -1}.get(self.next().type, 0)
 
-        [#3] If a '[' is reached first, the broken statement owns that whole block, so the
-        block is skipped as one unit.  This stops one mistake in a header (for example
-        'when A = 1 [ ... ]') from producing a false "unexpected ']'" error afterwards."""
-        while self.tok.type not in (EOF, T_RBR):
+    def sync(self, start):
+        """Skip the rest of a broken statement.
+
+        Stops just after the next ';', or before a ']', the end of the file, or a token on a
+        later line that can only start a new statement (so a statement that lost its ';'
+        does not swallow the next one).  If a '[' is reached first, the broken statement
+        owns that whole block, so the block is skipped as one unit, together with any
+        'otherwise' branches that follow it.  This stops one mistake in a header (for
+        example 'when A = 1 [ ... ] otherwise [ ... ]') from producing false errors later.
+        """
+        if self.pos == start:                       # always make progress
             t = self.next()
             if t.type == T_SEMI:
-                break
+                return
             if t.type == T_LBR:
-                depth = 1
-                while depth and self.tok.type != EOF:
-                    depth += {T_LBR: 1, T_RBR: -1}.get(self.next().type, 0)
-                break
+                self.skip_block()
+                return
+        while self.tok.type not in (EOF, T_RBR):
+            if self.tok.line > self.toks[self.pos - 1].line and self.starts_statement():
+                return
+            t = self.next()
+            if t.type == T_SEMI:
+                return
+            if t.type == T_LBR:
+                self.skip_block()
+                if not self.is_kw("otherwise"):
+                    return
 
     def guarded(self, out, item):
         start = self.pos
         try:
             out.append(item())
         except ParseError as e:
-            self.errors.append(e.info)
-            self.sync()
-            if self.pos == start:       # always make progress
-                self.next()
+            if not e.silent:
+                self.errors.append(e.info)
+            self.sync(start)
+            self.failed.append((start, self.pos))
 
-    def block(self, item, after="the header"):                                 # [#3]
+    def block(self, item, after="the header"):
         """[ item item ... ]  ->  list of nodes"""
         if self.tok.type != T_LBR:
             self.fail("expected '[' to start the block after %s but found %s" % (after, self.found()))
@@ -194,8 +261,8 @@ class Parser(ExpressionMixin):
         elif t.type == T_KEYWORD and w in self.SIMPLE:
             node = getattr(self, "stmt_" + w)()
         else:
-            self.unexpected_start()                                            # [#3]
-        self.end_statement(node.kind)                                          # [#3]
+            self.unexpected_start()
+        self.end_statement(node.kind)
         return node
 
     # -- declarations ------------------------------------------------------
@@ -206,19 +273,19 @@ class Parser(ExpressionMixin):
         if self.tok.type == T_ASSIGN:
             self.next()
             value = self.expression()
-        return self.node("VarDecl", t, type=t.lexeme, name=name.lexeme, value=value)
+        return self.node("VarDecl", t, type=t.lexeme, name=name.lexeme, value=value, name_at=at(name))
 
     def stmt_account(self):
         t = self.next()
         name = self.expect(T_IDENT, "an account name")
-        if self.tok.type != T_COLON:                                           # [#3]
+        if self.tok.type != T_COLON:
             self.fail("expected ':' between the account name '%s' and its type but found %s"
                       % (name.lexeme, self.found()))
         self.next()
         if not (self.tok.type == T_RESERVED and self.word() in ACCOUNT_TYPES):
             self.fail("expected an account type (asset, liability, equity, income, expense) "
                       "but found %s" % self.found())
-        return self.node("AccountDecl", t, name=name.lexeme, type=self.next().lexeme)
+        return self.node("AccountDecl", t, name=name.lexeme, type=self.next().lexeme, name_at=at(name))
 
     def stmt_currency(self):
         t = self.next()
@@ -233,7 +300,8 @@ class Parser(ExpressionMixin):
         name = self.expect(T_IDENT, "a period name")
         start = self.expect(T_DATE, "a start date (yyyy-mm-dd)")
         end = self.expect(T_DATE, "an end date (yyyy-mm-dd)")
-        return self.node("PeriodDecl", t, name=name.lexeme, start=start.lexeme, end=end.lexeme)
+        return self.node("PeriodDecl", t, name=name.lexeme, start=start.lexeme, end=end.lexeme,
+                         name_at=at(name), start_at=at(start), end_at=at(end))
 
     def assign(self):
         name = self.next()
@@ -247,7 +315,8 @@ class Parser(ExpressionMixin):
 
     def stmt_read(self):
         t = self.next()
-        return self.node("Read", t, name=self.expect(T_IDENT, "a variable name").lexeme)
+        name = self.expect(T_IDENT, "a variable name")
+        return self.node("Read", t, name=name.lexeme, name_at=at(name))
 
     # -- control statements ------------------------------------------------
     def stmt_approve(self):
@@ -255,24 +324,32 @@ class Parser(ExpressionMixin):
         name = self.expect(T_IDENT, "a transaction name")
         self.expect_kw("checker")
         who = self.expect(T_TEXT, "the checker's name as text")
-        return self.node("Approve", t, name=name.lexeme, checker=who.lexeme.strip('"'))
+        return self.node("Approve", t, name=name.lexeme, checker=who.lexeme.strip('"'),
+                         name_at=at(name), checker_at=at(who))
 
     def stmt_reverse(self):
         t = self.next()
         name = self.expect(T_IDENT, "a transaction name")
         period = self.expect(T_IDENT, "a period name")
-        return self.node("Reverse", t, name=name.lexeme, period=period.lexeme)
+        return self.node("Reverse", t, name=name.lexeme, period=period.lexeme,
+                         name_at=at(name), period_at=at(period))
 
     def stmt_lock(self):
         t = self.next()
-        return self.node("Lock", t, period=self.expect(T_IDENT, "a period name").lexeme)
+        period = self.expect(T_IDENT, "a period name")
+        return self.node("Lock", t, period=period.lexeme, period_at=at(period))
 
     def stmt_transaction(self):
         t = self.next()
         name = self.expect(T_IDENT, "a transaction name")
         period = self.expect(T_IDENT, "a period name")
-        lines = self.block(self.txn_line, "the period name")                  # [#3]
-        return self.node("Transaction", t, name=name.lexeme, period=period.lexeme, lines=lines)
+        failures_before = len(self.failed)
+        lines = self.block(self.txn_line, "the period name")
+        # A line with a syntax error is left out of the tree, so balance and evidence
+        # cannot be judged fairly; the semantic checker skips those rules for this block.
+        complete = len(self.failed) == failures_before
+        return self.node("Transaction", t, name=name.lexeme, period=period.lexeme, lines=lines,
+                         name_at=at(name), period_at=at(period), complete=complete)
 
     def txn_line(self):
         t = self.tok
@@ -291,21 +368,26 @@ class Parser(ExpressionMixin):
             self.skip_noise("to" if w == "debit" else "from")
             acct = self.expect(T_IDENT, "an account name")
             amount = self.expect(T_DEC, "a money literal (for example 1000.00)")
-            node = self.node(w.capitalize(), t, account=acct.lexeme, amount=amount.lexeme)
+            node = self.node(w.capitalize(), t, account=acct.lexeme, amount=amount.lexeme,
+                             account_at=at(acct))
         elif w == "vat":
             self.next()
             acct = self.expect(T_IDENT, "an account name")
             rate = self.next().lexeme if self.tok.type == T_RATE else None
+            if rate is None and not t.localized:
+                self.fail("expected a VAT rate (for example 12%%) but found %s; only p.vat "
+                          "defaults to 12%%, the standard form must give the rate" % self.found())
             base = self.expect(T_DEC, "a money literal for the VAT base (for example 1000.00)")
-            node = self.node("Vat", t, account=acct.lexeme, rate=rate, base=base.lexeme)
+            node = self.node("Vat", t, account=acct.lexeme, rate=rate, base=base.lexeme,
+                             account_at=at(acct))
         else:
-            hint = ""                                                          # [#3]
+            hint = ""
             if (t.type == T_KEYWORD and w in self.SIMPLE | self.BLOCKS) or t.type == T_IDENT \
                     or (t.type == T_RESERVED and t.lexeme in DATA_TYPES):
                 hint = " (is the ']' that closes the transaction missing?)"
             self.fail("expected maker, evidence, debit, credit or vat inside a transaction "
                       "block but found %s%s" % (self.found(), hint))
-        self.end_statement(node.kind)                                          # [#3]
+        self.end_statement(node.kind)
         return node
 
     # -- selection ---------------------------------------------------------
@@ -314,7 +396,7 @@ class Parser(ExpressionMixin):
         branches, otherwise = [], None
         while True:
             cond = self.expression()
-            body = self.block(self.stmt, "the condition of '%s'" % ("when" if not branches else "otherwise when"))  # [#3]
+            body = self.block(self.stmt, "the condition of '%s'" % ("when" if not branches else "otherwise when"))
             branches.append(self.node("Branch", t, cond=cond, body=body))
             if not self.is_kw("otherwise"):
                 break
@@ -322,7 +404,7 @@ class Parser(ExpressionMixin):
             if self.is_kw("when"):
                 t = self.next()
                 continue
-            otherwise = self.block(self.stmt, "'otherwise'")                  # [#3]
+            otherwise = self.block(self.stmt, "'otherwise'")
             break
         return self.node("When", branches[0], branches=branches, otherwise=otherwise)
 
@@ -337,24 +419,29 @@ class Parser(ExpressionMixin):
         t = self.next()
         counter = self.expect(T_IDENT, "a counter name")
         start, end = self.bound("start"), self.bound("end")
-        body = self.block(self.stmt, "the range of 'repeat'")             # [#3]
-        return self.node("Repeat", t, counter=counter.lexeme, start=start, end=end, body=body)
+        body = self.block(self.stmt, "the range of 'repeat'")
+        return self.node("Repeat", t, counter=counter.lexeme, start=start, end=end, body=body,
+                         counter_at=at(counter))
 
 
 # ---------------------------------------------------------------------------
-def parse(source):
-    """Return (Program node, errors).  Errors are lexical and syntax errors together."""
-    tokens, lex_errors = tokenize(source)
+def parse_tokens(tokens, lex_errors):
+    """Parse a token list.  Returns (Program node, lexical + syntax errors, parser)."""
     parser = Parser(tokens)
     tree = parser.program()
-    # [#3] A bad word or number leaves a gap in the token list, so the parser often reports
-    # a second, misleading error later on the same line.  Keep only the real (lexical) one.
+    # A bad word or number is reported by the lexer.  Drop any syntax error that the
+    # parser found later on the same line, because it is only a side effect of that one.
     first_bad = {}
     for e in lex_errors:
         if not e["message"].startswith("mixed forms"):
             first_bad[e["line"]] = min(e["col"], first_bad.get(e["line"], e["col"]))
     syntax = [e for e in parser.errors if not (e["line"] in first_bad and e["col"] >= first_bad[e["line"]])]
     errors = sorted(lex_errors + syntax, key=lambda e: (e["line"], e["col"]))
+    return tree, errors, parser
+
+
+def parse(source):
+    """Return (Program node, errors).  Errors are lexical and syntax errors together."""
+    tokens, lex_errors = tokenize(source)
+    tree, errors, _ = parse_tokens(tokens, lex_errors)
     return tree, errors
-
-
